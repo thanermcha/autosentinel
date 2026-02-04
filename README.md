@@ -53,6 +53,11 @@ O **Auto Sentinel Network** atua exatamente nesses pontos, oferecendo **duas cam
 * [📄 Logs e Relatórios](#-logs-e-relatórios)
 * [🆕 Notas de Atualização (Changelog)](CHANGELOG.md)
 * [🧭 Playbook — Incidente (Instagram / contas)](INCIDENT_RESPONSE_INSTAGRAM.md)
+* [🔐 Guia: Chaves de Segurança FIDO2 Multiplataforma](SECURITY_KEYS_GUIDE.md)
+* [📋 Inventário do Servidor](INVENTARIO_COMPLETO_SERVIDOR.md)
+* [📜 Scripts de Automação](scripts/README_SCRIPTS.md)
+* [🚀 Implementações e Recomendações](IMPLEMENTACOES_RECOMENDACOES.md)
+* [🎯 Próximos Passos Práticos](PROXIMOS_PASSOS.md)
 * [⚠️ Avisos Importantes](#️-avisos-importantes)
 * [✅ Conclusão](#-conclusão)
 
@@ -135,6 +140,18 @@ sudo python3 AutoSentinel.py --auto-mitigate --dry-run
 
 ```bash
 sudo python3 AutoSentinel.py --auto-mitigate --block-method ufw
+```
+
+- **Escaneamento Remoto (SSH) + Health Check**:
+
+```bash
+sudo python3 AutoSentinel.py --remote-ssh user@192.168.1.10
+```
+
+- **Escaneamento Remoto com Clamscan (Antivírus)**:
+
+```bash
+sudo python3 AutoSentinel.py --remote-ssh user@192.168.1.10 --clamscan /home
 ```
 
 > Recomendação: comece com `--dry-run` por alguns dias e ajuste a política antes de aplicar bloqueios reais.

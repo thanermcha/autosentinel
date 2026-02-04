@@ -17,3 +17,15 @@ readme.md
 feedback-readme.md
 PlusAutoSentinel.py
 
+# Interpretação de resultados e análises
+INTERPRETACAO_*.md
+*_INTERPRETACAO.md
+ANALISE_*.md
+INVENTARIO_*.md
+RESUMO_*.md
+*.txt
+*.tar.gz
+ventoy-*/
+scripts/*.sh
+!scripts/README_SCRIPTS.md
+

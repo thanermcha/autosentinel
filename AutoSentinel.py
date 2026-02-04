@@ -27,6 +27,7 @@ import socket
 import ipaddress
 import argparse
 import os
+import pwd
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -97,6 +98,15 @@ class AutoNetworkSentinel:
         self.baseline_path: Optional[Path] = None
         self.baseline_loaded: Optional[Dict] = None
         self.baseline_diff: Dict = {}
+
+        # Propriedades de Scan Remoto
+        self.remote_ssh: Optional[str] = None
+        self.clamscan_path: Optional[str] = None
+        self.remote_data: Dict = {}
+
+        # Opções de escaneamento
+        self.intensive_mode = False
+        self.custom_target = None
 
     # ---------------------- utilidades ---------------------- #
 
@@ -393,26 +403,36 @@ class AutoNetworkSentinel:
 
         return info
     
-    def discover_hosts_and_services(self, subnet: str, my_ip: Optional[str]) -> Tuple[List[str], Dict[str, List[str]]]:
+    def discover_hosts_and_services(self, subnet: str, my_ip: Optional[str]) -> Tuple[List[str], Dict[str, Dict[str, object]]]:
         """
-        Aprimorado: Descobre hosts (nmap -sn) e executa um scan de portas e serviços
-        (nmap -sV) nos hosts descobertos.
+        Aprimorado: Descobre hosts e executa um scan de portas e serviços na LAN.
+        Suporta modo intensivo para busca profunda.
         """
-        if not subnet:
+        target = self.custom_target or subnet
+        if not target:
             return [], {}
 
-        print(f"[*] 1/2: Descobrindo hosts ativos na sub-rede {subnet} com nmap -sn...")
-        code, out, err = self.run_command(["nmap", "-sn", subnet], timeout=120)
+        print(f"[*] 1/2: Descobrindo hosts ativos em {target}...")
+        
+        # Discovery flags: -sn (ping scan)
+        # Se intensivo, adicionamos mais probes: ARP, ICMP Echo, Timestamp, Netmask, e portas de gestão (RDP, VNC, SSH, SMB, Telnet)
+        discovery_cmd = ["nmap", "-sn"]
+        if self.intensive_mode:
+            # Incluindo RDP (3389), VNC (5900-5903), SMB (135,139,445), Telnet (23), e Ports Comuns
+            discovery_cmd += ["-PR", "-PE", "-PP", "-PM", "-PS21,22,23,25,80,110,135,139,443,445,3306,3389,5432,5900-5903", "-PA80,443,445,3389"]
+        
+        discovery_cmd.append(target)
+        
+        code, out, err = self.run_command(discovery_cmd, timeout=300)
         
         hosts: List[str] = []
-        host_services: Dict[str, List[str]] = {}
+        host_metadata: Dict[str, Dict[str, object]] = {}
 
         if code != 0:
-            print(f"[!] Falha ao executar nmap -sn: {err or 'erro desconhecido'}")
-            return hosts, host_services
+            print(f"[!] Falha ao executar nmap: {err or 'erro desconhecido'}")
+            return hosts, host_metadata
 
         def _clean_ip_token(tok: str) -> str:
-            # nmap pode retornar "(192.168.x.y)" quando há hostname
             t = tok.strip()
             if t.startswith("(") and t.endswith(")"):
                 t = t[1:-1].strip()
@@ -430,55 +450,90 @@ class AutoNetworkSentinel:
                     hosts.append(current_ip)
                 current_ip = None
         
-        print(f"[+] 1/2: {len(hosts)} host(s) ativo(s) encontrado(s) na LAN (excluindo o host local)")
+        print(f"[+] 1/2: {len(hosts)} host(s) ativo(s) encontrado(s) (excluindo o host local)")
         
         if not hosts:
-            return hosts, host_services
+            return hosts, host_metadata
 
-        # --- Etapa 2: Scan de Serviços e Vulnerabilidades Básicas (nmap -sV) ---
-        print("[*] 2/2: Iniciando scan de portas e serviços abertos (nmap -sV) nos hosts descobertos...")
+        # --- Etapa 2: Scan de Serviços e Vulnerabilidades ---
+        print(f"[*] 2/2: Iniciando scan {'INTENSIVO ' if self.intensive_mode else ''}em {len(hosts)} host(s)...")
         
-        # Executar scan de serviços nas 1000 portas mais comuns
-        # Tempo de timeout aumentado para 5 minutos
-        target_list = hosts
-        cmd = ["nmap", "-sV", "-T4"] + target_list # -T4 é um timing mais rápido
+        # Service Scan Flags:
+        # -sV: Versão
+        # -O: OS Detection (requer root)
+        # --script vuln,auth,default: Scripts de vulnerabilidade, autenticação e padrão (se intensivo)
+        service_cmd = ["nmap", "-sV", "-T4"]
         
-        code, out, err = self.run_command(cmd, timeout=300) # 5 minutos
+        if self.intensive_mode:
+            # -p-: Escaneia todas as portas no modo intensivo para garantir que nada passe
+            # Alternativa: usar uma lista de portas estendida se -p- for muito lento
+            service_cmd += ["-O", "--version-intensity", "5", "--script", "vuln,auth,default"]
+            service_cmd += ["-p", "21,22,23,25,53,80,110,135,139,143,443,445,465,587,993,995,1433,3306,3389,5432,5900-5903,8080,8443"]
+        
+        service_cmd += hosts
+        
+        # Aumentar timeout para scan intensivo (até 15 minutos)
+        scan_timeout = 900 if self.intensive_mode else 400
+        code, out, err = self.run_command(service_cmd, timeout=scan_timeout)
         
         if code != 0:
-            print(f"[!] Falha ao executar nmap -sV: {err or 'erro desconhecido'}")
-            return hosts, host_services
+            print(f"[!] Falha ao executar scan de serviços: {err or 'erro desconhecido'}")
+            # Se falhou por falta de permissão (ex: -O precisa de root), tentamos sem -O
+            if "requires root" in err and "-O" in service_cmd:
+                print("[!] Tentando sem detecção de SO (-O) pois requer privilégios de root...")
+                service_cmd.remove("-O")
+                code, out, err = self.run_command(service_cmd, timeout=scan_timeout)
+        
+        if code != 0:
+            return hosts, host_metadata
 
         current_ip = None
-        service_list: List[str] = []
+        current_data: Dict[str, object] = {"services": [], "os": "desconhecido", "vulnerabilities": [], "hostname": "desconhecido", "vendor": "desconhecido", "mac": "desconhecido"}
 
         for line in out.splitlines():
             line = line.strip()
             if line.startswith("Nmap scan report for "):
-                # Salva o serviço do IP anterior e limpa para o novo
-                if current_ip and service_list:
-                    host_services[current_ip] = service_list
+                if current_ip:
+                    host_metadata[current_ip] = current_data
                 
                 parts = line.split()
-                current_ip = parts[-1]
-                service_list = []
+                # Tenta extrair hostname se presente (ex: "Nmap scan report for hostname (192.168.1.1)")
+                if len(parts) > 5:
+                    current_data = {"services": [], "os": "desconhecido", "vulnerabilities": [], "hostname": parts[4], "vendor": "desconhecido", "mac": "desconhecido"}
+                else:
+                    current_data = {"services": [], "os": "desconhecido", "vulnerabilities": [], "hostname": "desconhecido", "vendor": "desconhecido", "mac": "desconhecido"}
                 
-            elif current_ip and line and not line.startswith("Host is up") and not line.startswith("Not shown"):
-                # Captura linhas de serviço abertas (ex: 22/tcp open ssh OpenSSH 8.2p1)
-                # O critério é se tem 'open' na linha e começa com um número de porta.
-                try:
-                    parts = line.split()
-                    if len(parts) >= 3 and parts[1] == "open" and parts[0].split('/')[0].isdigit():
-                        service_list.append(f"{parts[0]}/{parts[2]} ({' '.join(parts[3:])})")
-                except IndexError:
-                    continue
+                current_ip = _clean_ip_token(parts[-1])
+                
+            elif current_ip:
+                if "OS details:" in line:
+                    current_data["os"] = line.split("OS details:")[1].strip()
+                elif "Aggressive OS guesses:" in line:
+                    current_data["os"] = line.split("Aggressive OS guesses:")[1].strip()
+                elif "MAC Address:" in line:
+                    # Formato: MAC Address: 00:11:22:33:44:55 (Vendor)
+                    mac_part = line.split("MAC Address:")[1].strip()
+                    if "(" in mac_part and ")" in mac_part:
+                        current_data["mac"] = mac_part.split("(")[0].strip()
+                        current_data["vendor"] = mac_part.split("(")[1].split(")")[0].strip()
+                    else:
+                        current_data["mac"] = mac_part
+                elif "| " in line or "|_" in line:
+                    # Captura scripts de vulnerabilidade
+                    current_data["vulnerabilities"].append(line)
+                else:
+                    try:
+                        parts = line.split()
+                        if len(parts) >= 3 and parts[1] == "open" and parts[0].split('/')[0].isdigit():
+                            current_data["services"].append(f"{parts[0]}/{parts[2]} ({' '.join(parts[3:])})")
+                    except Exception:
+                        continue
         
-        # Salva o último IP
-        if current_ip and service_list:
-            host_services[current_ip] = service_list
+        if current_ip:
+            host_metadata[current_ip] = current_data
 
-        print(f"[+] 2/2: Scan de serviços finalizado. Dados prontos para relatório.")
-        return hosts, host_services
+        print(f"[+] 2/2: Scan finalizado.")
+        return hosts, host_metadata
 
     # ---------------------- tshark / captura ---------------------- #
 
@@ -641,6 +696,51 @@ class AutoNetworkSentinel:
         except Exception:
             pass
 
+    def run_remote_healthcheck(self, user_host: str) -> Dict:
+        """
+        Executa uma série de comandos de diagnóstico via SSH no host remoto.
+        """
+        print(f"[*] Iniciando Health Check remoto em: {user_host}...")
+        results = {}
+        
+        commands = {
+            "uptime": "uptime",
+            "load": "uptime | awk -F'load average:' '{print $2}'",
+            "memory": "free -h",
+            "disk": "df -h /",
+            "docker_stats": "docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null | head -n 10",
+            "active_services": "systemctl is-active docker fail2ban ssh 2>/dev/null",
+            "listening_ports": "ss -tlnp | grep LISTEN | head -n 15"
+        }
+        
+        for name, cmd in commands.items():
+            ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", user_host, cmd]
+            code, out, err = self.run_command(ssh_cmd, timeout=30)
+            if code == 0:
+                results[name] = out.strip()
+            else:
+                results[name] = f"ERRO: {err.strip() if err else 'desconhecido'}"
+        
+        return results
+
+    def run_remote_clamscan(self, user_host: str, target_path: str) -> str:
+        """
+        Executa o clamscan no host remoto.
+        """
+        print(f"[*] Executando clamscan remoto em {user_host}:{target_path} (isso pode demorar)...")
+        # -r: recursivo, --infected: apenas arquivos infectados, --no-summary: reduz saída
+        cmd = f"clamscan -r --infected {target_path}"
+        ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", user_host, cmd]
+        
+        # Aumentar o timeout consideravelmente para o clamscan
+        code, out, err = self.run_command(ssh_cmd, timeout=1800)
+        
+        if code == 0:
+            return out.strip() or "Nenhuma ameaça detectada."
+        elif code == 1:
+            return f"⚠️ AMEAÇAS ENCONTRADAS:\n{out.strip()}"
+        else:
+            return f"❌ Erro ao executar clamscan: {err.strip() or out.strip()}"
 
     # ---------------------- monitoramento em tempo real (IDS) ---------------------- #
 
@@ -748,7 +848,7 @@ class AutoNetworkSentinel:
 
     # ---------------------- relatórios ---------------------- #
 
-    def write_initial_report(self, netinfo: Dict, hosts: List[str], host_services: Dict[str, List[str]], pcap_path: Optional[Path]) -> None:
+    def write_initial_report(self, netinfo: Dict, hosts: List[str], host_metadata: Dict[str, Dict[str, object]], pcap_path: Optional[Path]) -> None:
         # Lógica inicial para escrever o MD
         with self.report_md.open("w", encoding="utf-8") as f:
             f.write("## Sessão de Vigilância de Rede\n\n")
@@ -761,22 +861,65 @@ class AutoNetworkSentinel:
             f.write(f"- **Gateway**: {netinfo.get('gateway') or 'desconhecido'}\n")
             f.write(f"- **Sub-rede**: {netinfo.get('subnet') or 'desconhecida'}\n")
             f.write(f"- **Hosts descobertos na LAN**: {len(hosts)}\n")
+            if self.intensive_mode:
+                f.write("- **Modo Intensivo**: ✅ Ativado\n")
+            if self.remote_ssh:
+                f.write(f"- **Escaneamento Remoto (SSH)**: `{self.remote_ssh}`\n")
             if pcap_path:
                 f.write(f"- **Captura de tráfego**: `{pcap_path}`\n")
             
+            # Seção de Scan Remoto (Relatório Inicial)
+            if self.remote_ssh and self.remote_data:
+                f.write("\n### Diagnóstico Remoto (Health Check)\n\n")
+                res = self.remote_data.get("healthcheck", {})
+                f.write(f"#### Status do Sistema em `{self.remote_ssh}`\n")
+                f.write(f"```\n{res.get('uptime', 'N/A')}\n```\n")
+                f.write(f"- **Carga (Load)**: `{res.get('load', 'N/A')}`\n")
+                f.write(f"- **Memória**:\n```\n{res.get('memory', 'N/A')}\n```\n")
+                f.write(f"- **Disco**:\n```\n{res.get('disk', 'N/A')}\n```\n")
+                
+                if "docker_stats" in res and res["docker_stats"]:
+                    f.write(f"#### Containers Docker\n```\n{res['docker_stats']}\n```\n")
+                
+                if "listening_ports" in res and res["listening_ports"]:
+                    f.write(f"#### Portas em Escuta\n```\n{res['listening_ports']}\n```\n")
+
+                if self.clamscan_path:
+                    f.write("\n#### Antivírus (Clamscan)\n")
+                    f.write(f"- Alvo: `{self.clamscan_path}`\n")
+                    f.write("- Status: *Escaneamento iniciado em segundo plano...*\n")
+
             f.write("\n### Análise de Vulnerabilidades (Hosts da LAN)\n\n")
             if hosts:
                 for ip in hosts:
                     f.write(f"- **Host `{ip}`**:\n")
-                    services = host_services.get(ip)
+                    data = host_metadata.get(ip, {})
+                    hostname = data.get("hostname", "desconhecido")
+                    vendor = data.get("vendor", "desconhecido")
+                    services = data.get("services", []) if isinstance(data.get("services"), list) else []
+                    os_info = data.get("os", "desconhecido")
+                    vulns = data.get("vulnerabilities", []) if isinstance(data.get("vulnerabilities"), list) else []
+
+                    if hostname != "desconhecido":
+                        f.write(f"  - Nome (DNS): `{hostname}`\n")
+                    if vendor != "desconhecido":
+                        f.write(f"  - Fabricante (MAC): `{vendor}`\n")
+                    if os_info != "desconhecido":
+                        f.write(f"  - Sistema Operacional: `{os_info}`\n")
+
                     if services:
                         f.write(f"  - Serviços abertos: **{len(services)}**\n")
                         for service in services:
                             f.write(f"    - `{service}`\n")
                     else:
-                        f.write("  - Nenhum serviço aberto significativo (nmap -sV).\n")
+                        f.write("  - Nenhum serviço aberto significativo.\n")
+
+                    if vulns:
+                        f.write(f"  - Vulnerabilidades/Scripts:\n")
+                        for v in vulns:
+                            f.write(f"    - {v}\n")
             else:
-                f.write("- Nenhum host ativo na LAN para escanear.\n")
+                f.write("- Nenhum host ativo encontrado para escanear.\n")
 
             f.write("\n### O que está sendo monitorado\n\n")
             f.write("- **Conexões de rede ativas** do sistema local.\n")
@@ -791,7 +934,7 @@ class AutoNetworkSentinel:
         self,
         netinfo: Dict,
         hosts: List[str],
-        host_services: Dict[str, List[str]],
+        host_metadata: Dict[str, Dict[str, object]],
         pcap_path: Optional[Path],
     ) -> None:
         end_time = datetime.now()
@@ -815,10 +958,11 @@ class AutoNetworkSentinel:
             "duration_seconds": duration,
             "network": netinfo,
             "hosts_lan": hosts,
-            "lan_services_scan": host_services, # Novo dado
+            "intensive_mode": self.intensive_mode,
+            "lan_vulnerability_scan": host_metadata, 
             "alerts": self.alerts,
             "tshark_pcap": str(pcap_path) if pcap_path else None,
-            "ip_stats": ip_stats_with_rdns, # Otimizado com rDNS
+            "ip_stats": ip_stats_with_rdns,
             "traffic_enrichment": {
                 "meta_events_jsonl": str(self.meta_events_path) if self.meta_events_path.exists() else None,
                 "top_hosts": self.domain_count.most_common(50),
@@ -847,8 +991,22 @@ class AutoNetworkSentinel:
 
         # 3. Anexar resumo final ao markdown
         with self.report_md.open("a", encoding="utf-8") as f:
-            f.write("\n\n---\n\n")
-            f.write("### Encerramento da Sessão\n\n")
+            # Seção de Scan Remoto (Relatório Final)
+            if self.remote_ssh and self.remote_data:
+                f.write("\n### Relatório de Scan Remoto (SSH)\n\n")
+                f.write(f"- **Host**: `{self.remote_ssh}`\n")
+                
+                if "healthcheck" in self.remote_data:
+                    f.write("#### Health Check Final\n")
+                    hc = self.remote_data["healthcheck"]
+                    f.write(f"- Load: `{hc.get('load', 'N/A')}`\n")
+                    f.write(f"- Memória: `{hc.get('memory', 'N/A').splitlines()[1] if 'memory' in hc and len(hc['memory'].splitlines())>1 else 'N/A'}`\n")
+                
+                if "clamscan" in self.remote_data:
+                    f.write("\n#### Resultado Clamscan\n")
+                    f.write(f"```\n{self.remote_data['clamscan']}\n```\n")
+
+            f.write("\n### Encerramento da Sessão\n\n")
             f.write(f"- **Fim**: {end_time.isoformat()}\n")
             f.write(f"- **Duração**: {duration:.1f} segundos\n")
             f.write(f"- **Arquivo JSON detalhado**: `{self.report_json.name}`\n")
@@ -858,13 +1016,29 @@ class AutoNetworkSentinel:
             if hosts:
                 for ip in hosts:
                     f.write(f"- **Host `{ip}`**:\n")
-                    services = host_services.get(ip)
+                    data = host_metadata.get(ip, {})
+                    hostname = data.get("hostname", "desconhecido")
+                    vendor = data.get("vendor", "desconhecido")
+                    services = data.get("services", []) if isinstance(data.get("services"), list) else []
+                    os_info = data.get("os", "desconhecido")
+                    vulns = data.get("vulnerabilities", []) if isinstance(data.get("vulnerabilities"), list) else []
+
+                    if hostname != "desconhecido":
+                        f.write(f"  - Nome (DNS): `{hostname}`\n")
+                    if vendor != "desconhecido":
+                        f.write(f"  - Fabricante (MAC): `{vendor}`\n")
+                    if os_info != "desconhecido":
+                        f.write(f"  - Sistema Operacional: `{os_info}`\n")
                     if services:
                         f.write(f"  - **{len(services)} Serviço(s) Abertos Encontrados**\n")
                         for service in services:
                             f.write(f"    - `{service}`\n")
-                    else:
-                        f.write("  - Nenhum serviço aberto significativo (nmap -sV).\n")
+                    if vulns:
+                        f.write(f"  - Vulnerabilidades:\n")
+                        for v in vulns:
+                            f.write(f"    - {v}\n")
+                    if not services and not vulns and os_info == "desconhecido":
+                        f.write("  - Nenhum dado adicional encontrado.\n")
             
             f.write("\n### Estatísticas de IPs observados (Tráfego de Saída)\n\n")
             if self.ip_ports_seen:
@@ -1035,6 +1209,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--block-method", choices=["auto", "ufw", "iptables", "none"], default=None, help="Método de bloqueio local")
     ap.add_argument("--baseline", default=str((LOG_DIR / "baseline.json")), help="Caminho do baseline.json")
     ap.add_argument("--update-baseline", action="store_true", help="Atualiza baseline.json ao final da sessão")
+    ap.add_argument("--intensive", action="store_true", help="Habilita varredura intensiva (detecção de SO, scripts de vulnerabilidade e mais portas)")
+    ap.add_argument("--target", default=None, help="Alvo de varredura customizado (ex: IP único ou outra sub-rede)")
+    ap.add_argument("--remote-ssh", default=None, help="Executa scan remoto via SSH (ex: user@host)")
+    ap.add_argument("--clamscan", default=None, help="Caminho para clamscan no host remoto (requer --remote-ssh)")
     return ap.parse_args()
 
 def main() -> None:
@@ -1057,6 +1235,19 @@ def main() -> None:
     policy.setdefault("block_method", "auto")
 
     sentinel = AutoNetworkSentinel(policy=policy)
+    sentinel.intensive_mode = args.intensive
+    sentinel.custom_target = args.target
+    sentinel.remote_ssh = args.remote_ssh
+    sentinel.clamscan_path = args.clamscan
+
+    # --- Passo 0: Scan Remoto (SSH) se solicitado ---
+    if sentinel.remote_ssh:
+        print(f"[*] Preparando escaneamento remoto para {sentinel.remote_ssh}...")
+        sentinel.remote_data["healthcheck"] = sentinel.run_remote_healthcheck(sentinel.remote_ssh)
+        
+        # O Clamscan pode demorar, mas vamos tentar rodar aqui antes de entrar no loop passivo
+        if sentinel.clamscan_path:
+            sentinel.remote_data["clamscan"] = sentinel.run_remote_clamscan(sentinel.remote_ssh, sentinel.clamscan_path)
 
     netinfo = sentinel.detect_network()
     my_ip = netinfo.get("ip")
@@ -1064,7 +1255,7 @@ def main() -> None:
     
     # --- Passo 1: Descoberta e Análise de Vulnerabilidades ---
     # Captura Hosts e Serviços abertos em um único passo
-    hosts, host_services = sentinel.discover_hosts_and_services(netinfo.get("subnet") or "", my_ip)
+    hosts, host_metadata = sentinel.discover_hosts_and_services(netinfo.get("subnet") or "", my_ip)
 
     # --- Passo 2: Inicialização do Monitoramento Passivo ---
     pcap_path = None
@@ -1076,7 +1267,7 @@ def main() -> None:
             print(f"[+] Enriquecimento de tráfego (metadados) ativo em: {sentinel.meta_events_path}")
 
     # --- Passo 3: Relatório Inicial com dados de vulnerabilidade ---
-    sentinel.write_initial_report(netinfo, hosts, host_services, pcap_path)
+    sentinel.write_initial_report(netinfo, hosts, host_metadata, pcap_path)
     print(f"[+] Relatório em andamento (Markdown): {sentinel.report_md}")
 
     # --- Passo 4: Loop de Monitoramento (IDS) ---
@@ -1116,7 +1307,7 @@ def main() -> None:
     except Exception:
         pass
 
-    sentinel.write_final_report(netinfo, hosts, host_services, pcap_path)
+    sentinel.write_final_report(netinfo, hosts, host_metadata, pcap_path)
 
     print(f"\n[+] Sessão encerrada. Relatório: {sentinel.report_md}")
     print(f"[+] Detalhes em JSON: {sentinel.report_json}")

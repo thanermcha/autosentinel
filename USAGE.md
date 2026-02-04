@@ -46,6 +46,20 @@ logs/incidents/<incident_id>/
 sudo python3 AutoSentinel.py --update-baseline
 ```
 
+### 4) Escaneamento Remoto (SSH)
+
+Você pode realizar um health check e escaneamento de antivírus em um servidor remoto:
+
+```bash
+# Health Check remoto básico
+sudo python3 AutoSentinel.py --remote-ssh user@host
+
+# Health Check + Clamscan (antivírus) em diretório específico
+sudo python3 AutoSentinel.py --remote-ssh user@host --clamscan /var/www
+```
+
+> 💡 **Dica**: Certifique-se de que a chave SSH está configurada no `authorized_keys` do host remoto para evitar que o script trave pedindo senha.
+
 Na próxima execução, o relatório final mostra **novos processos**, **novos IPs remotos** e **novos domínios** (quando observáveis).
 
 > ⚠️ **Importante**
@@ -96,6 +110,10 @@ Depois, para cada host ativo identificado:
 ```bash
 nmap -sV -T4 <hosts>
 ```
+
+No modo **--intensive**, o scan é ampliado:
+- **Portas**: Inclui RDP (3389), VNC (5900-5903), SMB (445), Databases (3306, 5432, 1433) e mais.
+- **Scripts**: Executa `--script vuln,auth,default` para detecção profunda de riscos.
 
 Resultado:
 
