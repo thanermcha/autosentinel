@@ -1,0 +1,12 @@
+[Unit]
+Description=AutoSentinel Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/autosentinel proactive
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

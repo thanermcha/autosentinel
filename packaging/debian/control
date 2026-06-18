@@ -1,0 +1,14 @@
+Source: autosentinel
+Section: net
+Priority: optional
+Maintainer: Thaner Maia <thaner@localhost>
+Standards-Version: 4.6.2
+Build-Depends: debhelper-compat (= 13), dh-python, python3, python3-setuptools
+
+Package: autosentinel
+Architecture: all
+Depends: ${misc:Depends}, ${python3:Depends}, python3-psutil, nmap, tshark, iproute2
+Description: Defensive network monitor and simple dashboard
+ AutoSentinel provides local network discovery, passive monitoring and
+ a minimal dashboard for reviewing reports.
+

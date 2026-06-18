@@ -26,6 +26,3 @@ RESUMO_*.md
 *.txt
 *.tar.gz
 ventoy-*/
-scripts/*.sh
-!scripts/README_SCRIPTS.md
-

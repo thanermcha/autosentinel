@@ -1,0 +1,33 @@
+{
+  "app-id": "io.github.thanermcha.AutoSentinel",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "46",
+  "sdk": "org.gnome.Sdk",
+  "command": "autosentinel-dashboard",
+  "finish-args": [
+    "--share=network",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--device=dri",
+    "--filesystem=home"
+  ],
+  "modules": [
+    {
+      "name": "autosentinel",
+      "buildsystem": "simple",
+      "build-commands": [
+        "install -D autosentinel/dashboard.py /app/lib/autosentinel/dashboard.py",
+        "install -D autosentinel/cli.py /app/lib/autosentinel/cli.py",
+        "install -D autosentinel/__init__.py /app/lib/autosentinel/__init__.py",
+        "install -D packaging/flatpak/autosentinel-dashboard /app/bin/autosentinel-dashboard"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": ".."
+        }
+      ]
+    }
+  ]
+}
+

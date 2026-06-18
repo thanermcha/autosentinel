@@ -1,0 +1,9 @@
+AutoSentinel.py usr/share/autosentinel/
+README.md usr/share/doc/autosentinel/
+INSTALL.md usr/share/doc/autosentinel/
+CHANGELOG.md usr/share/doc/autosentinel/
+autosentinel/ usr/lib/python3/dist-packages/autosentinel/
+profiles/ usr/share/autosentinel/profiles/
+scripts/monitoramento_continuo_autosentinel.py usr/share/autosentinel/scripts/
+packaging/systemd/autosentinel-monitor.service lib/systemd/system/
+packaging/systemd/autosentinel-dashboard.service lib/systemd/system/

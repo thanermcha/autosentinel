@@ -107,6 +107,13 @@ class AutoNetworkSentinel:
         # Opções de escaneamento
         self.intensive_mode = False
         self.custom_target = None
+        self.extra_subnets: List[str] = []  # Sub-redes adicionais para escanear
+        self.netclam_mode = False           # Modo NetClam ativo
+        self.netclam_targets: List[str] = [ # Diretórios visados pelo NetClam
+            "/tmp", "/var/tmp", "/dev/shm", 
+            str(Path.home() / "Downloads"), 
+            str(Path.home() / ".local/bin")
+        ]
 
     # ---------------------- utilidades ---------------------- #
 
@@ -405,23 +412,26 @@ class AutoNetworkSentinel:
     
     def discover_hosts_and_services(self, subnet: str, my_ip: Optional[str]) -> Tuple[List[str], Dict[str, Dict[str, object]]]:
         """
-        Aprimorado: Descobre hosts e executa um scan de portas e serviços na LAN.
-        Suporta modo intensivo para busca profunda.
+        Descobre hosts e serviços. Otimizado para detectar Windows protegidos por firewall.
         """
+        # Se houver um alvo customizado, ele deve ter prioridade sobre a sub-rede detectada.
         target = self.custom_target or subnet
         if not target:
             return [], {}
 
         print(f"[*] 1/2: Descobrindo hosts ativos em {target}...")
         
-        # Discovery flags: -sn (ping scan)
-        # Se intensivo, adicionamos mais probes: ARP, ICMP Echo, Timestamp, Netmask, e portas de gestão (RDP, VNC, SSH, SMB, Telnet)
+        # Discovery agressivo: -sn (ping) + -Pn (se modo intensivo) + portas comuns de Windows (-PS)
         discovery_cmd = ["nmap", "-sn"]
         if self.intensive_mode:
-            # Incluindo RDP (3389), VNC (5900-5903), SMB (135,139,445), Telnet (23), e Ports Comuns
-            discovery_cmd += ["-PR", "-PE", "-PP", "-PM", "-PS21,22,23,25,80,110,135,139,443,445,3306,3389,5432,5900-5903", "-PA80,443,445,3389"]
+            # -PS: TCP SYN ping em portas que o Windows normalmente deixa abertas (135, 445, 3389, 5357)
+            # -Pn: assume que o host está vivo se falhar o ping ICMP (muito útil para Windows)
+            discovery_cmd += ["-Pn", "-PE", "-PS135,139,445,3389,5357", "-PA80,443"]
         
-        discovery_cmd.append(target)
+        if isinstance(target, list):
+            discovery_cmd.extend(target)
+        else:
+            discovery_cmd.append(target)
         
         code, out, err = self.run_command(discovery_cmd, timeout=300)
         
@@ -470,7 +480,10 @@ class AutoNetworkSentinel:
             service_cmd += ["-O", "--version-intensity", "5", "--script", "vuln,auth,default"]
             service_cmd += ["-p", "21,22,23,25,53,80,110,135,139,143,443,445,465,587,993,995,1433,3306,3389,5432,5900-5903,8080,8443"]
         
-        service_cmd += hosts
+        if isinstance(hosts, list):
+            service_cmd.extend(hosts)
+        else:
+            service_cmd.append(hosts)
         
         # Aumentar timeout para scan intensivo (até 15 minutos)
         scan_timeout = 900 if self.intensive_mode else 400
@@ -737,10 +750,86 @@ class AutoNetworkSentinel:
         
         if code == 0:
             return out.strip() or "Nenhuma ameaça detectada."
-        elif code == 1:
+        if code == 1:
             return f"⚠️ AMEAÇAS ENCONTRADAS:\n{out.strip()}"
         else:
             return f"❌ Erro ao executar clamscan: {err.strip() or out.strip()}"
+
+    def run_remote_windows_incident_scan(self, user_host: str, since_date: str = "2026-03-20") -> Dict:
+        """
+        Executa uma coleta e scan direcionado para incidentes Windows (MEmu, Opera, 360, etc).
+        Filtra arquivos modificados após a data especificada.
+        """
+        print(f"[*] 🪟 Iniciando coleta forense no Windows ({user_host}) desde {since_date}...")
+        
+        # Alvos específicos solicitados pelo usuário
+        win_targets = [
+            "$HOME\\Downloads\\Downloads Suspeitos",
+            "$HOME\\Downloads",
+            "C:\\Program Files",
+            "C:\\Program Files (x86)",
+            "$HOME\\AppData\\Local",
+            "$HOME\\AppData\\Roaming"
+        ]
+        
+        results = {"modified_files": [], "scans": []}
+        
+        # Comando PowerShell para listar arquivos modificados (limite de 500 para não estourar logs)
+        find_cmd = (
+            f"powershell.exe -Command \"Get-ChildItem -Path {','.join(win_targets)} -Recurse -ErrorAction SilentlyContinue | "
+            f"Where-Object {{ $_.LastWriteTime -ge '{since_date}' }} | "
+            f"Select-Object -First 500 FullName, LastWriteTime | ConvertTo-Json\""
+        )
+        
+        ssh_cmd = ["ssh", "-o", "BatchMode=yes", user_host, find_cmd]
+        code, out, err = self.run_command(ssh_cmd, timeout=120)
+        
+        if code == 0 and out:
+            try:
+                results["modified_files"] = json.loads(out)
+            except Exception:
+                results["modified_files_raw"] = out
+        
+        # Executa Clamscan nos alvos (assumindo que clamscan está disponível no remote ou montado)
+        for target in win_targets:
+            res = self.run_remote_clamscan(user_host, target)
+            results["scans"].append({"target": target, "result": res})
+            
+        return results
+
+    def run_netclam_scan(self) -> List[Dict]:
+        """
+        Executa um clamscan direcionado (NetClam) em diretórios críticos locais.
+        Retorna lista de resultados/ameaças.
+        """
+        print(f"[*] 🛡️ Iniciando NetClam (Scan direcionado em {len(self.netclam_targets)} diretórios)...")
+        results = []
+        
+        if not shutil.which("clamscan"):
+            print("[!] Clamscan não encontrado. Instale com: sudo apt install clamav")
+            return [{"error": "clamscan_not_found"}]
+
+        for target in self.netclam_targets:
+            if not os.path.exists(target):
+                continue
+                
+            print(f"[*] Escaneando: {target}...")
+            # --infected: mostra apenas infectados, --no-summary: saída limpa
+            cmd = ["clamscan", "-r", "--infected", "--no-summary", target]
+            code, out, err = self.run_command(cmd, timeout=300)
+            
+            res = {
+                "target": target,
+                "status": "clean" if code == 0 else "infected",
+                "output": out.strip(),
+                "error": err.strip() if code > 1 else None
+            }
+            results.append(res)
+            
+            if code == 1:
+                print(f"⚠️ NetClam detectou ameaça em {target}!")
+        
+        return results
 
     # ---------------------- monitoramento em tempo real (IDS) ---------------------- #
 
@@ -1210,9 +1299,20 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--baseline", default=str((LOG_DIR / "baseline.json")), help="Caminho do baseline.json")
     ap.add_argument("--update-baseline", action="store_true", help="Atualiza baseline.json ao final da sessão")
     ap.add_argument("--intensive", action="store_true", help="Habilita varredura intensiva (detecção de SO, scripts de vulnerabilidade e mais portas)")
-    ap.add_argument("--target", default=None, help="Alvo de varredura customizado (ex: IP único ou outra sub-rede)")
+    ap.add_argument("--target", nargs="+", default=None, help="Alvo(s) de varredura customizado(s) (ex: 10.0.0.1 192.168.1.5 ou sub-rede)")
+    ap.add_argument("--extra-subnets", nargs="+", default=[], metavar="CIDR",
+                    help="Sub-redes adicionais para escanear (ex: 192.168.15.0/24 172.16.0.0/24)")
     ap.add_argument("--remote-ssh", default=None, help="Executa scan remoto via SSH (ex: user@host)")
+    ap.add_argument("--hermes-agent", default=None, help="Alias para --remote-ssh ao integrar com um agente local Hermes")
+    ap.add_argument("--hermes-probe", action="store_true", help="Executa apenas o healthcheck remoto do Hermes, sem clamscan/incident extra")
     ap.add_argument("--clamscan", default=None, help="Caminho para clamscan no host remoto (requer --remote-ssh)")
+    ap.add_argument("--netclam", action="store_true", help="Executa scan ClamAV direcionado em diretórios locais suspeitos")
+    ap.add_argument("--win-incident", action="store_true", help="Executa coleta/scan direcionado para incidentes Windows (MEmu, etc)")
+    ap.add_argument("--since", default="2026-03-20", help="Data de corte para arquivos modificados (YYYY-MM-DD)")
+    ap.add_argument("--max-seconds", type=int, default=None,
+                    help="Encerra automaticamente a sessão após N segundos, gerando os relatórios finais")
+    ap.add_argument("--no-open", action="store_true",
+                    help="Não tenta abrir o relatório Markdown ao final da execução")
     return ap.parse_args()
 
 def main() -> None:
@@ -1237,8 +1337,14 @@ def main() -> None:
     sentinel = AutoNetworkSentinel(policy=policy)
     sentinel.intensive_mode = args.intensive
     sentinel.custom_target = args.target
-    sentinel.remote_ssh = args.remote_ssh
+    sentinel.extra_subnets = args.extra_subnets or []
+    sentinel.remote_ssh = args.hermes_agent or args.remote_ssh
     sentinel.clamscan_path = args.clamscan
+    sentinel.netclam_mode = args.netclam
+
+    # --- Passo -1: NetClam (Local targeted scan) ---
+    if sentinel.netclam_mode:
+        sentinel.remote_data["netclam_results"] = sentinel.run_netclam_scan()
 
     # --- Passo 0: Scan Remoto (SSH) se solicitado ---
     if sentinel.remote_ssh:
@@ -1246,8 +1352,11 @@ def main() -> None:
         sentinel.remote_data["healthcheck"] = sentinel.run_remote_healthcheck(sentinel.remote_ssh)
         
         # O Clamscan pode demorar, mas vamos tentar rodar aqui antes de entrar no loop passivo
-        if sentinel.clamscan_path:
+        if sentinel.clamscan_path and not args.hermes_probe:
             sentinel.remote_data["clamscan"] = sentinel.run_remote_clamscan(sentinel.remote_ssh, sentinel.clamscan_path)
+        
+        if args.win_incident and not args.hermes_probe:
+            sentinel.remote_data["win_incident"] = sentinel.run_remote_windows_incident_scan(sentinel.remote_ssh, args.since)
 
     netinfo = sentinel.detect_network()
     my_ip = netinfo.get("ip")
@@ -1256,6 +1365,30 @@ def main() -> None:
     # --- Passo 1: Descoberta e Análise de Vulnerabilidades ---
     # Captura Hosts e Serviços abertos em um único passo
     hosts, host_metadata = sentinel.discover_hosts_and_services(netinfo.get("subnet") or "", my_ip)
+
+    # --- Passo 1b: Sub-redes adicionais (--extra-subnets) ---
+    extra_subnets_info: List[Dict] = []
+    for extra_cidr in sentinel.extra_subnets:
+        print(f"\n[*] Escaneando sub-rede adicional: {extra_cidr}")
+        extra_hosts, extra_meta = sentinel.discover_hosts_and_services(extra_cidr, my_ip)
+        extra_subnets_info.append({
+            "subnet": extra_cidr,
+            "hosts": extra_hosts,
+            "host_metadata": extra_meta,
+        })
+        # Merge hosts/metadata into main report
+        for h in extra_hosts:
+            if h not in hosts:
+                hosts.append(h)
+        for ip, meta in extra_meta.items():
+            if ip not in host_metadata:
+                host_metadata[ip] = meta
+            else:
+                # Merge services if host was seen in both subnets
+                existing_services = set(str(s) for s in host_metadata[ip].get("services", []))
+                for svc in meta.get("services", []):
+                    if str(svc) not in existing_services:
+                        host_metadata[ip]["services"].append(svc)
 
     # --- Passo 2: Inicialização do Monitoramento Passivo ---
     pcap_path = None
@@ -1285,6 +1418,9 @@ def main() -> None:
     try:
         while monitor_thread.is_alive():
             time.sleep(1)
+            if args.max_seconds and (datetime.now() - sentinel.start_time).total_seconds() >= args.max_seconds:
+                sentinel.stop_flag = True
+                break
     except KeyboardInterrupt:
         sentinel.stop_flag = True
         
@@ -1311,8 +1447,11 @@ def main() -> None:
 
     print(f"\n[+] Sessão encerrada. Relatório: {sentinel.report_md}")
     print(f"[+] Detalhes em JSON: {sentinel.report_json}")
-    print("[*] Tentando abrir o relatório Markdown no visualizador padrão...")
-    sentinel.open_report_in_viewer()
+    if args.no_open:
+        print("[*] Abertura automática do relatório desabilitada (--no-open).")
+    else:
+        print("[*] Tentando abrir o relatório Markdown no visualizador padrão...")
+        sentinel.open_report_in_viewer()
 
 
 if __name__ == "__main__":

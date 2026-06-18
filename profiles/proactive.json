@@ -1,0 +1,29 @@
+{
+  "name": "proactive",
+  "description": "Moderate continuous LAN monitoring profile for authorized local networks.",
+  "session_seconds": 1800,
+  "pause_seconds": 300,
+  "extra_subnets": [
+    "10.0.0.0/24"
+  ],
+  "priority_hosts": [
+    "192.168.15.1",
+    "192.168.15.25",
+    "192.168.15.47",
+    "192.168.15.61",
+    "192.168.15.72",
+    "192.168.15.80",
+    "10.0.0.1",
+    "10.0.0.106"
+  ],
+  "unknown_process_threshold": 800,
+  "unknown_process_ratio": 0.35,
+  "intensive": false,
+  "live": false,
+  "autosentinel_args": [],
+  "notes": [
+    "Do not run intensive scans in a loop.",
+    "Keep active collection moderate and review the dashboard between sessions.",
+    "Use intensive mode only for targeted incident windows."
+  ]
+}

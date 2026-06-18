@@ -32,13 +32,20 @@ O **Auto Sentinel Network** atua exatamente nesses pontos, oferecendo **duas cam
 * Detecta portas abertas e serviços expostos
 * Evidencia **pontos de entrada fáceis** para invasores
 
-### 🚨 2. IDS Heurístico (Detecção de Intrusão)
+> **Objetivo:** permitir decisões rápidas e conscientes, mesmo para quem não é especialista em segurança, com foco em isolamento e análise de ameaças locais.
 
-* Monitora conexões em tempo real
-* Detecta padrões suspeitos (scans rápidos, excesso de conexões)
-* Gera alertas imediatos
+---
 
-> **Objetivo:** permitir decisões rápidas e conscientes, mesmo para quem não é especialista em segurança.
+## 🛡️ Novas Funcionalidades (v2.0)
+
+### 🧺 1. NetClam (Targeted Clamscan)
+O **NetClam** é uma camada de defesa focada em diretórios onde malwares e adwares (como o identificado no bundle m3mu) costumam se esconder.
+*   **Alvos:** `/tmp`, `/var/tmp`, `/dev/shm`, `Downloads` e `~/.local/bin`.
+*   **Execução:** `sudo python3 AutoSentinel.py --netclam`
+
+### 🌐 2. Escaneamento Multi-Subnet
+Agora o AutoSentinel pode vigiar não apenas a rede local, mas sub-redes configuradas manualmente, ideal para ambientes com VLANs ou redes Wi-Fi isoladas para IoT/Lab.
+*   **Execução:** `sudo python3 AutoSentinel.py --extra-subnets 192.168.100.0/24`
 
 ---
 
@@ -58,6 +65,7 @@ O **Auto Sentinel Network** atua exatamente nesses pontos, oferecendo **duas cam
 * [📜 Scripts de Automação](scripts/README_SCRIPTS.md)
 * [🚀 Implementações e Recomendações](IMPLEMENTACOES_RECOMENDACOES.md)
 * [🎯 Próximos Passos Práticos](PROXIMOS_PASSOS.md)
+* [🧩 Manager (AutoSentinel + MemorySentinel)](docs/manager/README.md)
 * [⚠️ Avisos Importantes](#️-avisos-importantes)
 * [✅ Conclusão](#-conclusão)
 
@@ -148,6 +156,14 @@ sudo python3 AutoSentinel.py --auto-mitigate --block-method ufw
 sudo python3 AutoSentinel.py --remote-ssh user@192.168.1.10
 ```
 
+- **Integração com agente Hermes local**:
+
+```bash
+sudo python3 AutoSentinel.py --hermes-agent moore@192.168.15.72 --hermes-probe
+```
+
+Esse modo faz apenas a sondagem remota inicial do agente, sem ativar `clamscan` ou coleta adicional de incidente.
+
 - **Escaneamento Remoto com Clamscan (Antivírus)**:
 
 ```bash
@@ -165,6 +181,53 @@ sudo python3 AutoSentinel.py --remote-ssh user@192.168.1.10 --clamscan /home
 5. 📄 Geração automática de relatórios
 
 Pressione **CTRL + C** para encerrar e gerar os arquivos finais.
+
+### 📊 Dashboard local
+
+Depois de gerar sessões e relatórios, você pode abrir o dashboard local:
+
+```bash
+python3 -m autosentinel.dashboard --host 127.0.0.1 --port 8765
+```
+
+Ou, se o pacote estiver instalado:
+
+```bash
+autosentinel dashboard
+```
+
+O dashboard lê os relatórios em `logs/` e exibe:
+
+- última sessão
+- hosts descobertos
+- alertas recentes
+- relatórios mais novos
+
+### 🛰️ Perfil proativo
+
+Para monitoramento moderado e continuo da rede autorizada:
+
+```bash
+sudo autosentinel proactive
+```
+
+Para validar com uma sessao curta:
+
+```bash
+sudo autosentinel proactive --once --session-seconds 60
+```
+
+O perfil fica em `profiles/proactive.json` e evita scan intensivo em loop.
+
+### 📦 Caminho de empacotamento
+
+O projeto agora inclui:
+
+- `pyproject.toml` para instalação Python
+- `packaging/debian/` para base `.deb`
+- `packaging/flatpak/` para um viewer/dashboard isolado
+
+O coletor continua no `AutoSentinel.py`, enquanto o pacote `autosentinel` expõe o wrapper e o dashboard.
 
 ---
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=AutoSentinel Dashboard
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/autosentinel dashboard --host 127.0.0.1 --port 8765
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+

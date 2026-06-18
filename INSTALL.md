@@ -55,6 +55,18 @@ cd autosentinel
 pip3 install -r requirements.txt
 ```
 
+Se quiser instalar o pacote local com o dashboard:
+
+```bash
+pip3 install -e .
+```
+
+Ou, para a instalação padrão:
+
+```bash
+pip3 install .
+```
+
 ---
 
 ## 🪟 Instalação no Windows (WSL 2)
@@ -100,6 +112,12 @@ Antes da primeira execução, valide:
 which nmap
 which tshark
 python3 --version
+```
+
+Para validar o dashboard:
+
+```bash
+python3 -m autosentinel.dashboard --host 127.0.0.1 --port 8765
 ```
 
 Se todos retornarem caminhos válidos, o ambiente está pronto.
